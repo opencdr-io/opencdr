@@ -1,22 +1,33 @@
-# Complete Setup Guide
+# Core setup from source
 
-*Everything involved in going from a clean AWS account to a fully working OpenCDR deployment, in order. Each step links to the page with the full detail — this page is the checklist and the sequence, not a duplicate of the deep reference.*
+For the guided path, start with [one account](https://opencdr.io/docs/start/one-account/)
+or [multiple accounts](https://opencdr.io/docs/start/multiple-accounts/).
+If you already installed Core, skip redeployment and
+[verify the detection path](https://opencdr.io/docs/troubleshoot/no-detections/).
 
-Not every step applies to every deployment — single-account, single-region setups skip several of these entirely, and that's called out at each step rather than left implicit.
+Use the following checklist only when building from a reviewed Core checkout.
+Confirm the AWS profile, account, Region, stage and expected costs before
+deploying. The Bash examples use `local-dev` as the saved installation name.
+Run them in the same shell from the Core checkout.
 
 ## 1. Prerequisites
 
 - [Node.js](https://nodejs.org/) >= 18, [Serverless Framework](https://www.serverless.com/) v4, Python 3.12 (matches `provider.runtime` in `serverless.yml`), and Docker for packaging Lambda-compatible Linux native dependencies
-- A Serverless Framework license key (free under $2M annual revenue) — v4 requires CLI authentication for every invocation, see [Deployment](deployment.md#prerequisites)
-- AWS credentials for the target account (`aws configure`, environment variables, or CI's OIDC role — see step 9)
+- Serverless Framework v4 authentication for source builds. Check [Deployment](deployment.md#prerequisites).
+- AWS credentials for the target account (`aws configure`, environment variables, or CI's OIDC role — see step 10)
 - `jq` (used by the rule-loading and integration-test scripts)
-- **CloudTrail enabled** in the target account/region — without it, `processor` never receives anything. See the root [README](../README.md#cloudtrail-must-be-enabled) for the exact commands, including the multi-account/AWS-Organizations variant.
+- For CloudTrail rules, [verify the trail and event routing](../README.md#cloudtrail-must-be-enabled).
+
+**Terminal** — Install the [ocdr CLI](../README.md#quickstart) in a new
+environment and stop after `ocdr --version`. Set `AWS_PROFILE` and
+`EXPECTED_ACCOUNT_ID` to your authorized test profile and account ID.
+Register your source checkout.
 
 ```bash
-python3 -m pip install opencdr-deploy
-opencdr-deploy installations add local-dev \
-  --repository . --stage dev --region us-east-1
-DEPLOY=(opencdr-deploy --deployment local-dev)
+ocdr installations add local-dev --repository . --stage dev --region us-east-1 \
+  --aws-profile "${AWS_PROFILE:?Set the intended AWS profile}" \
+  --expected-account-id "${EXPECTED_ACCOUNT_ID:?Set the intended 12-digit account ID}"
+DEPLOY=(ocdr --deployment local-dev)
 ```
 
 ## 2. Deploy the stack
@@ -37,15 +48,25 @@ Optional deploy-time parameters, all can be changed on a later redeploy:
   securityProfile=hardened --deploy
 ```
 
-This provisions everything — all 11 Lambdas, all 11 tables, the managed S3/Glue/Firehose archival resources, all 11 SQS queues, both SNS topics, API Gateway, 21 CloudWatch alarms, the dashboard, and the cost budget. Archival and X-Ray are opt-in; `archiveEnabled=true` activates the three DynamoDB event mappings while the pipeline resources remain managed but idle by default. DynamoDB TTL remains active, so records written while archival is off expire without an OpenCDR archive and are not backfilled. `securityProfile=hardened` adds reversible protection only to resources OpenCDR owns; see [Resource security profiles](security-profiles.md). Full detail: [Architecture](architecture.md), [Deployment](deployment.md), [Data Archival](data-archival.md).
+**AWS console** — In CloudFormation, confirm that the intended stack completed
+successfully. Compare its Resources tab with the [template](../serverless.yml) for
+your release and selected features. Check [runtime health](observability.md)
+separately from stack creation.
 
-## 3. Load the bundled detection rules
+Archival and X-Ray are opt-in; `archiveEnabled=true` activates the three DynamoDB event mappings while the pipeline resources remain managed but idle by default. DynamoDB TTL remains active, so records written while archival is off expire without an OpenCDR archive and are not backfilled. `securityProfile=hardened` adds reversible protection only to resources OpenCDR owns; see [Resource security profiles](security-profiles.md). Full detail: [Architecture](architecture.md), [Deployment](deployment.md), [Data Archival](data-archival.md).
 
-```bash
-"${DEPLOY[@]}" catalog load
-```
+## 3. Choose one rule source
 
-24 signal rules + 6 correlation rules (see [opencdr-io/opencdr-detection-rules](https://github.com/opencdr-io/opencdr-detection-rules) for the full list and schema — rule content lives in its own repo, consumed here as a git submodule; `git submodule update --init` first if you cloned without `--recurse-submodules`). See [Detection Rules](detection-rules.md) for how rules are stored and loaded here if you want to add your own before or after this step.
+For installer-managed deployments, follow [the reviewed package guide](https://opencdr.io/docs/detection-packages/).
+Use `ocdr rules packages` to inspect a compatible release and `ocdr rules status`
+to check the selected Core. A profile name alone does not confirm installation.
+
+**Legacy source bootstrap only** — If this checkout uses the original submodule
+catalog, initialize the pinned `support_files/detection_rules` submodule and run
+`"${DEPLOY[@]}" catalog load --dry-run` first. Check the target and definitions
+before using `"${DEPLOY[@]}" catalog load`. The original catalog has 24 signal
+and 6 correlation rules. It is independent of the reviewed package catalog.
+Never import both into the same rule set by default. See [Detection rules](detection-rules.md).
 
 Reusable lists are intentionally not loaded with rule releases. Create only the lists your rules
 reference, replacing example values with your own:
@@ -64,7 +85,9 @@ reference, replacing example values with your own:
 The rules repository's [`lists/`](https://github.com/opencdr-io/opencdr-detection-rules/tree/main/lists)
 folder contains examples for both matchers and every supported value type.
 
-**⚠️ Automated response can take real, destructive action.** Rules load with `response_module` and `response_actions` stripped by default. Verify `DREDGE_DRY_RUN=true` before testing. Pass `--with-response-modules` and choose live execution only once you've reviewed [Response modules](incident-response.md#response-modules) and actually want them armed.
+Keep response modules disarmed during tests. Confirm dry-run settings before
+loading legacy rules. Review [response modules](incident-response.md#response-modules)
+with the account owner before any live action.
 
 ## 4. Optional notifications
 
@@ -101,58 +124,49 @@ Full detail: [Cost tracking](observability.md#cost-tracking).
 Skip this for a genuinely single-region account. Otherwise, a fresh deploy is silently blind outside its deployment region:
 
 ```bash
-"${DEPLOY[@]}" coverage regions --region eu-west-1
+"${DEPLOY[@]}" coverage regions --regions eu-west-1
 ```
 
 Repeat per region, or pass a comma-separated list. Full detail, including exactly which signal rules are affected and why: [Cross-Region Event Forwarding](region-forwarding.md).
 
-## 8. Onboard additional AWS accounts — only if you need cross-account incident response
+## 8. Review response permissions separately
 
-Skip this for a single-account deployment (it needs zero setup — the home account's IR role is created automatically in step 2). Otherwise, per additional account:
-
-```bash
-aws iam create-role --role-name opencdr-dev-ir-role --assume-role-policy-document file:///tmp/trust-policy.json
-aws iam put-role-policy --role-name opencdr-dev-ir-role --policy-name opencdr-ir-permissions --policy-document file://docs/ir-role-permissions.json
-
-curl -X POST "$OPENCDR_API_URL/ir-roles" -H "x-api-key: $OPENCDR_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"aws_account_id": "<TARGET_ACCOUNT_ID>", "role_arn": "arn:aws:iam::<TARGET_ACCOUNT_ID>:role/opencdr-dev-ir-role"}'
-```
-
-Full walkthrough (trust policy, kill-switch, keeping the permissions policy in sync): [`ir-role.md`](ir-role.md).
+For monitoring, leave response permissions unchanged. Cross-account incident
+response requires separate authorization. Review [response roles](ir-role.md)
+and [execution and rollback](https://opencdr.io/docs/respond/) with the account
+owner before enabling actions. A Fleet observer connection only provides read access.
 
 ## 9. Repeat Core deployment for additional accounts
 
-OpenCDR Core's deployment unit is one AWS account. For an AWS Organization, repeat steps 1–8 in each protected account: deploy one home-region Core and add account-local collectors for that account's enabled regions. Organization discovery, coordinated rollout, drift, and fleet health are deliberately a separate control-plane concern; see [OpenCDR Core](core.md) and the [management contract](management-contract.md).
+Use [Fleet and Core across multiple accounts](https://opencdr.io/docs/start/multiple-accounts/)
+for organization rollout, or deploy a separate Core in each account.
+[Connect Fleet](https://opencdr.io/docs/fleet/connect/) to the hosted Control
+Plane when you want a workspace view. Check reporting for each account.
 
 The previous central-ingestion workflow remains documented in [Org-Wide Account Forwarding](org-forwarding.md) for compatibility with existing installations, but is not recommended for new Core deployments.
 
-## 10. Set up CI/CD — optional, recommended for managed production change
+## 10. Set up CI/CD — optional
 
-```bash
-aws cloudformation deploy \
-  --template-file ci-bootstrap/oidc-deploy-role.yaml \
-  --stack-name opencdr-ci-bootstrap \
-  --capabilities CAPABILITY_NAMED_IAM \
-  --parameter-overrides \
-    GitHubOrg=<your-github-org> \
-    GitHubRepo=<your-repo-name> \
-    GitHubBranch=main
-```
+Public CI validates changes without deploying to AWS. For your own pipeline,
+review the [deployment role and OIDC trust](../ci-bootstrap/README.md) and
+[deployment workflow](deployment.md#cicd-github-actions-oidc). Keep trust
+limited to the intended source, repository and branch.
 
-Public CI validates changes without deploying to AWS. To deploy from your own workflow, configure it to assume the role for your repository and branch. Full detail, including the `CreateOidcProvider` flag and what to do if your account already has a GitHub OIDC provider: [`ci-bootstrap/README.md`](../ci-bootstrap/README.md), [Deployment](deployment.md#cicd-github-actions-oidc).
+## 11. Verify each step of delivery
 
-## 11. Verify it actually works end to end
-
-```bash
-"${DEPLOY[@]}" test deployed
-```
-
-Fires sample events at the deployed stack and confirms signals are produced. Also worth a manual look: the `DashboardUrl` output from step 2's deploy (Lambda health, queue depth, custom metrics), and confirming a real notification arrives in whichever channel you configured in step 4.
+1. **Terminal** — Confirm that [rule evaluation](detection-rules.md#managing-a-guided-installation)
+   matches a fictional event. A simulation cannot verify ingestion.
+2. **AWS console** — In an isolated test account, select an authorized test event
+   for an enabled rule. Confirm the account, event ID, time and Region at the source.
+   Keep notifications isolated and response actions off.
+3. **Core** — Find the matching detection. If Fleet is connected, check that
+   Fleet collected the same detection. If the source event is missing downstream,
+   [check the delivery path](https://opencdr.io/docs/troubleshoot/no-detections/).
+4. Verify notification delivery separately with a test destination if needed.
 
 ## 12. Record customer production security decisions
 
-Steps 1–11 produce and validate a working OpenCDR deployment. OpenCDR Core is
+OpenCDR Core is
 production-ready within its documented boundary; it does not choose the customer's
 identity boundary, network restriction, retention policy, recovery objectives, or
 approval process.
@@ -162,7 +176,7 @@ model](shared-responsibility.md) and record whether the customer will implement,
 accept, or mark as not applicable each environment-specific control. Examples
 include:
 
-- whether the supplied API-key boundary is sufficient or IAM/SigV4/OIDC/JWT is needed;
+- which IAM identities can access management routes and whether any legacy API access remains necessary.
 - whether API Gateway needs principal, resource-policy, WAF, or private-network restrictions;
 - whether each state class needs PITR, retention, or an accepted-loss decision;
 - whether archive-bucket versioning or additional retention is appropriate;
@@ -176,7 +190,7 @@ risk decisions, not unresolved OpenCDR defects.
 
 ## What this guide doesn't cover
 
-- **Writing your own detection rules** beyond the bundled 24 — see [opencdr-io/opencdr-detection-rules](https://github.com/opencdr-io/opencdr-detection-rules) for the schema.
+- **Writing your own detection rules** beyond the selected package — see [opencdr-io/opencdr-detection-rules](https://github.com/opencdr-io/opencdr-detection-rules) for the schema.
 
 ## Related pages
 
