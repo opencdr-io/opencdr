@@ -1,15 +1,22 @@
 # Operator CLI migration
 
-`opencdr-deploy` is the supported interface for installing and operating
-OpenCDR Core. Core continues to ship version-coupled compatibility scripts so
-existing automation does not break while installations migrate.
+Install [ocdr from PyPI](https://pypi.org/project/ocdr/) in a **fresh Python
+environment** using the [quickstart](../README.md#quickstart). The ocdr 0.16
+distribution supplies both commands, `ocdr` and the compatibility alias
+`opencdr-deploy`. Installing the old distribution alongside it can leave
+conflicting files. Keep saved plans and configuration private.
+
+After activating the new environment, use `ocdr --version` and `ocdr list` to
+verify your tool and saved installations. Updating the CLI leaves the AWS
+runtime unchanged. Check [version compatibility](https://opencdr.io/docs/reference/compatibility/)
+before planning a deployment upgrade.
 
 ## Compatibility policy
 
 - Direct Core script execution is deprecated as of 2026-10-28.
 - The compatibility scripts remain functional through the current release line.
 - Removal requires a separately announced major Core release and a migration
-  note in both Core and `opencdr-deploy`.
+  note in both Core and `ocdr`.
 - CI/development utilities such as `qa.py`, validation, dependency locking, and
   package verification remain Core-owned and are not deprecated.
 
@@ -18,7 +25,7 @@ existing automation does not break while installations migrate.
 Set the selected installation once:
 
 ```bash
-DEPLOY=(opencdr-deploy --deployment production)
+DEPLOY=(ocdr --deployment production)
 ```
 
 | Previous Core command | Supported command |
@@ -34,8 +41,9 @@ DEPLOY=(opencdr-deploy --deployment production)
 
 The deployer injects the selected stage, region, AWS profile, and expected
 account guard. Explicit child arguments can still override stage or region when
-the underlying workflow supports that. API credentials are read from SSM at
-execution time and are not copied into the deployment registry.
+the underlying workflow supports that. New source registrations use IAM and require the expected account ID.
+Existing installations can retain legacy settings. Check
+[authentication](api-reference.md#authentication) before migration.
 
 The low-level `scripts list`, `scripts run`, and `api core-cli` deployer paths
 also remain temporarily available as deprecated escape hatches.

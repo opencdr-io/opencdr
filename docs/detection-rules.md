@@ -9,10 +9,26 @@ below for how the two repos relate day to day).*
 
 ## Managing a guided installation
 
-Run `ocdr rules` with a compatible installer to inspect one Core or selected
-Fleet agents. Use `ocdr rules status` to compare saved rules with evaluator
-observations. Use `ocdr rules test` for a candidate evaluation with sample
-events. A match does not send alerts, run responses or replay event history.
+**Terminal** — Run `ocdr rules` with a [compatible installer](https://opencdr.io/docs/reference/compatibility/).
+Choose the saved Core or Fleet target. Check the AWS account, home Region
+and stage. With ocdr 0.16.4, use `ocdr rules packages` to inspect the reviewed
+profiles and `ocdr rules status` to compare configuration with runtime reports.
+See [detection packages and event sources](https://opencdr.io/docs/detection-packages/).
+
+If `003_root_console_login` is present, run the built-in simulation.
+
+```bash
+ocdr rules test --rule 003_root_console_login
+```
+
+Choose **Run simulation** to send a fictional sign-in to the selected Core.
+For the unmodified reviewed definition, look for one evaluated event, one
+match and no unknown or skipped events. No actual root sign-in is needed.
+A disabled rule can match this test. Simulation sends no alerts, runs no
+response and creates no live detection. To verify ingestion, check a known
+test event at its source and match it to a stored detection in the same
+account and Region. See [Tuning](https://opencdr.io/docs/detect/tune/) and
+[Troubleshoot missing detections](https://opencdr.io/docs/troubleshoot/no-detections/).
 
 After the initial package, a direct IAM administrator can check
 `GET /status` for `capabilities.rule_changes` version `1.0.0`. The
@@ -70,6 +86,10 @@ identity. A new list version can produce a distinct evaluation.
 
 ## Authoring, testing, and loading
 
+This section describes the legacy source catalog. The reviewed profiles use
+separate pinned definitions. Never recursively load the `catalog/` directory.
+For a named source installation, first set the [Bash deployment variable](operator-cli-migration.md#command-mapping).
+
 `support_files/detection_rules` is a git submodule pointing at
 [opencdr-io/opencdr-detection-rules](https://github.com/opencdr-io/opencdr-detection-rules), pinned to a
 specific commit — not an ordinary tracked directory. A fresh clone of this repo needs one extra
@@ -111,7 +131,7 @@ git commit -m "chore: bump detection rules submodule"
 
 Sample events for 23 of the 24 signal rules live in `support_files/test_events/` — one JSON fixture per rule, in the exact normalized-event shape `processor` expects (`028_guardduty_catchall` has no dedicated fixture by design — its whole purpose is to catch findings the curated fixtures don't cover). These fixtures stay in *this* repo (they exercise this repo's parser, not the rules repo), so contributing a new rule that needs one is a two-repo change: the rule itself as a PR to opencdr-detection-rules, plus a companion PR here adding the fixture and bumping the submodule pin — see that repo's [Contributing](https://github.com/opencdr-io/opencdr-detection-rules#contributing) section for the exact flow.
 
-`opencdr-deploy catalog load` is a seeding workflow meant for initial bootstrap only. It stamps `source_type=catalog-seed` and refuses to overwrite a rule owned by Git, the control plane, or a customer fork. The break-glass `--force-managed-overwrite` flag makes an exceptional overwrite explicit. Managed environments should import a bundle conforming to `management/schemas/rule-bundle.schema.json` into the control plane and promote an immutable release manifest.
+`ocdr catalog load` is a seeding workflow meant for initial bootstrap only. It stamps `source_type=catalog-seed` and refuses to overwrite a rule owned by Git, the control plane, or a customer fork. The break-glass `--force-managed-overwrite` flag makes an exceptional overwrite explicit. Managed environments should import a bundle conforming to `management/schemas/rule-bundle.schema.json` into the control plane and promote an immutable release manifest.
 
 Before writing each item, the loader validates the complete source document against the shared
 OpenCDR rule contract. Invalid kinds, field roots, operators, regular expressions, response

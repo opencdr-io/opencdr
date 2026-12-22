@@ -6,30 +6,22 @@
 
 ## Authentication
 
-Every endpoint requires an `x-api-key` header. Keys are created automatically by API Gateway on deploy and available in the deploy output, or in SSM — along with the base URL itself, handy for pointing Postman, `curl`, `opencdr-deploy`, or the MCP server at a deployed stage directly (see [Deployment](deployment.md)).
+Use an IAM-authorized management connection for new installations. The
+[release template](../serverless.yml) defines management paths under
+`/management/{role}/` with AWS IAM authorization. Access depends on the
+selected route, permissions and active grants. Use the [management contract](management-contract.md)
+and confirm the identity returned by `GET /status` before acting.
 
-The named deployment manager can call every route using the correct deployment's
-SSM URL and key without persisting another credential copy:
-
-```bash
-opencdr-deploy --deployment customer-prod \
-  api request GET /help
-
-opencdr-deploy --deployment customer-prod \
-  api request POST /rules/validate --file candidate.json
-```
-
-`request` accepts `GET`, `POST`, `PUT`, and `DELETE`, repeated
-`--query key=value` arguments, and JSON from `--file`, stdin (`--file -`), or
-`--data`. It rejects absolute URLs so the selected deployment's key cannot be
-redirected to another host.
-
-The Core checkout's own CLI exposes the same generic request shape when direct
-environment-based configuration is more appropriate:
+**Terminal** — Check the identity with an authorized ocdr connection file.
 
 ```bash
-opencdr-deploy --deployment <name> manage request GET /help
+ocdr api request GET /status --connection ./customer.json
 ```
+
+Replace `./customer.json` with your private connection file. Keep connection
+data out of chats, logs and issue reports. The API-key examples below apply
+only to legacy deployments with that access explicitly enabled. The current
+template defaults `legacyApiEnabled` to `false`.
 
 ### API key scopes
 
@@ -38,7 +30,7 @@ Each key grants one or more of five scopes: **`read`** (every `GET` route), **`r
 | Key name | Scopes |
 |---|---|
 | `opencdr-<stage>-api-key` | all five (bare name, back-compat with the key that predates scoping) |
-| `opencdr-<stage>-api-key-read-rules-settings-ir_roles-ir_actions` | all five (named explicitly) — used by the MCP server below |
+| `opencdr-<stage>-api-key-read-rules-settings-ir_roles-ir_actions` | all five (named explicitly, legacy clients only) |
 
 To add another scoped key, add its dash-suffixed name to `serverless.yml`'s `apiKeys` list (e.g. `...-api-key-rules` for a rules-only key) — no other code changes needed. Enforcement is application-level, in `src/handlers/api.py`'s `_required_scope_for`/`_get_key_scopes`: it resolves the caller's key name from `requestContext.identity.apiKeyId` via `apigateway:GetApiKey` (TTL-cached), not a custom Lambda authorizer. Both keys are stored in SSM at deploy time — see [Deployment](deployment.md).
 
@@ -46,30 +38,19 @@ To add another scoped key, add its dash-suffixed name to `serverless.yml`'s `api
 
 A key presenting a scope it doesn't have gets a `403` with `{"message": "API key missing required scope: <scope>"}`, distinct from API Gateway's own `403` for an invalid/missing key entirely (that never reaches the Lambda). This closes a previously deliberate, documented gap — see [Security](security.md) for the history.
 
-### MCP server (default management plane)
+<a id="mcp-server-default-management-plane"></a>
 
-The independently released [`opencdr-mcp`](https://github.com/opencdr-io/opencdr-mcp) package exposes the full platform surface as MCP tools — rules (detection + correlation), lists, signals/logs (read), settings, and IR-role assignments — for driving OpenCDR from an MCP-aware client instead of `opencdr-deploy manage`. It connects only through this documented API and does not require an OpenCDR Core checkout:
+### MCP server
 
-| Group | Tools |
-|---|---|
-| Status | `opencdr_status` |
-| Rules | `opencdr_rules_list/get/upsert/delete` |
-| Lists | `opencdr_lists_list/show/replace/add/remove/delete` |
-| Signals / Logs | `opencdr_signals_search`, `opencdr_signals_stats`, `opencdr_logs_search` |
-| Settings | `opencdr_settings_get/set/delete` |
-| IR roles | `opencdr_ir_roles_list/get/upsert/delete` |
-| IR actions | `opencdr_ir_actions_list/get/rollback` |
+Check the [MCP installation guide](https://opencdr.io/docs/integrate/mcp/)
+and [compatible versions](https://opencdr.io/docs/reference/compatibility/)
+before connecting an MCP client. The CLI and [MCP package](https://github.com/opencdr-io/opencdr-mcp)
+ship separately. An existing compatible installation can work even when
+the version required for a fresh runtime is unavailable.
 
-`rules`/`ir_roles` upserts are single PUT operations (create-or-update, same as `opencdr-deploy manage rules load`'s approach) rather than separate create/update tools — simpler for a caller that doesn't need to distinguish "new" from "edit." Configure it with the **all-scopes MCP key** above, not the original bare key — same privilege level, but a separate, independently revocable key, so leaking one doesn't force rotating the other.
-
-```bash
-pip install opencdr-mcp
-claude mcp add opencdr \
-  --env OPENCDR_API_URL=<from SSM /opencdr-<stage>/api-url> \
-  --env OPENCDR_API_KEY=<from SSM /opencdr-<stage>/api-key-mcp> \
-  --env OPENCDR_MCP_PROFILE=observer \
-  -- opencdr-mcp
-```
+Select the least privilege required for the task. An observer connection
+cannot authorize response execution. Check the connected account, stage and
+advertised capabilities before relying on a tool.
 
 ## Machine-readable contract
 
@@ -188,7 +169,9 @@ See [Detection Rules](detection-rules.md) for the full rule schema.
 
 Rule, list, and settings writes are read-modify-write operations. Rules/settings accept an optional `expected_rev`; when supplied, the write is conditional on the stored revision and returns `409` on a mismatch. Existing list updates require `expected_rev` because every update replaces the complete active value set; creates omit it. The OpenCDR CLI and MCP list add/remove operations read the current revision and use bounded compare-and-set retries so concurrent edits are not silently lost.
 
-Every mutation also stamps `updated_by` from the **server-authenticated API-key id**, never from the request body — a client (or LLM) cannot forge who made a change. A body-supplied `updated_by` is discarded. `POST .../rollback` records the same server-side actor plus an optional `reason` and `interface` tag on the action's audit fields.
+For reviewed changes, inspect the server-recorded actor and result. A legacy
+API-key ID can identify a credential shared by multiple people. Use individual
+identities when you need to attribute actions to a person.
 
 ### Reviewed notifications
 

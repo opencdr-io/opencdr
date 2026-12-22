@@ -18,7 +18,13 @@ model](docs/shared-responsibility.md).
 
 The deployed service and resource names remain `opencdr` for upgrade compatibility. See [OpenCDR Core](docs/core.md) for the product boundary and [Management contract](docs/management-contract.md) for the stable interface an optional fleet manager can use.
 
-This README is a quickstart: enough to get a working deployment. Everything else — full architecture, every notification channel's setup, writing detection rules, the automated-response module reference, multi-account/multi-region setup, CI/CD, observability, cost tracking, SIEM integrations, the security model — lives in **[`docs/`](docs/README.md)**, which has a ["find what you need"](docs/README.md#find-what-you-need) index.
+**[Start with one AWS account](https://opencdr.io/docs/start/one-account/)** ·
+[Monitor multiple accounts](https://opencdr.io/docs/start/multiple-accounts/) ·
+[Connect an existing Fleet Manager](https://opencdr.io/docs/fleet/connect/)
+
+The [OpenCDR guides](https://opencdr.io/docs/) cover the operator journey.
+See the [Core reference](docs/README.md) for architecture, configuration,
+APIs and building from source.
 
 ---
 
@@ -44,7 +50,7 @@ flowchart LR
     class EB,NOT,ACT bound;
 ```
 
-> **This is the 30-second view** — `signalWriter`, `responder`, `rollbackHandler`, and the archival/alarm paths are collapsed out. See the [full event-flow diagram](docs/architecture.md#data-flow) for all 11 Lambdas, every data store, and how they connect.
+> **This is the 30-second view** — `signalWriter`, `responder`, `rollbackHandler`, and the archival/alarm paths are collapsed out. See the [full event-flow diagram](docs/architecture.md#data-flow) for the event path. Check [serverless.yml](serverless.yml) at your release tag for the actual function definitions.
 
 A REST API lets you query signals, logs, and rules, and manage configuration at runtime.
 
@@ -52,106 +58,61 @@ A REST API lets you query signals, logs, and rules, and manage configuration at 
 
 ## Prerequisites
 
-- [Node.js](https://nodejs.org/) >= 18 (CI itself runs Node 20)
-- [Serverless Framework](https://www.serverless.com/) v4 — requires a free Serverless.com account/license key for CLI auth, see [Deployment](docs/deployment.md)
-- Python 3.12 (matches `provider.runtime` in `serverless.yml`)
-- AWS credentials configured (`aws configure` or environment variables)
-- `jq` (for the load/test scripts)
+Use Python 3.11 or newer for [ocdr](https://pypi.org/project/ocdr/), a terminal,
+and an authorized AWS profile for the intended account and Region. Review
+[permissions and data flows](https://opencdr.io/docs/security/access-and-data/)
+and [supported versions](https://opencdr.io/docs/reference/compatibility/).
+A deployment creates AWS resources and can incur charges. Building Core from
+source has [additional prerequisites](docs/deployment.md#prerequisites).
 
-### CloudTrail must be enabled
+<a id="cloudtrail-must-be-enabled"></a>
 
-OpenCDR receives events via EventBridge. CloudTrail management events are only delivered to EventBridge when CloudTrail is active in your account and region.
+### Check the event sources
 
-Enable it before deploying:
-
-```bash
-# Create a trail (one-time setup)
-aws cloudtrail create-trail \
-  --name opencdr-trail \
-  --s3-bucket-name <your-log-bucket> \
-  --is-multi-region-trail
-
-# Start logging
-aws cloudtrail start-logging --name opencdr-trail
-```
-
-Or enable it in the AWS Console under **CloudTrail → Trails → Create trail**. Management events (read + write) must be enabled — data events are optional.
-
-> Without CloudTrail enabled, the processor Lambda will never receive events and no signals will be generated.
-
-For more than one AWS account, deploy Core independently in each account. Organization discovery, rollout, drift, and fleet health belong in a separate control plane; the previous central-ingestion recipe is retained only for existing deployments in [`docs/org-forwarding.md`](docs/org-forwarding.md).
-
----
+For rules that depend on CloudTrail, check that an active trail records the
+required event category in the account and Region you want to monitor. Confirm
+that the event can reach Core through EventBridge. GuardDuty findings use a
+separate input. See [event sources by package](https://opencdr.io/docs/detection-packages/)
+and [regional forwarding](docs/region-forwarding.md).
 
 ## Quickstart
 
-```bash
-# 1. Install the deployment manager and register this checkout.
-python3 -m pip install opencdr-deploy
-opencdr-deploy installations add local-dev \
-  --repository . --stage dev --region us-east-1
-
-DEPLOY=(opencdr-deploy --deployment local-dev)
-
-# 2. Install locked dependencies, package, and deploy.
-"${DEPLOY[@]}" prepare
-"${DEPLOY[@]}" deploy
-```
-
-If this computer manages more than one OpenCDR installation, use the named
-[`opencdr-deploy`](https://github.com/opencdr-io/ocdr) package to isolate
-the checkout, stage, region, AWS profile, and feature configuration for each
-deployment.
-
-Rule content lives in its own repo, [opencdr-io/opencdr-detection-rules](https://github.com/opencdr-io/opencdr-detection-rules) (MIT-licensed), pulled in here as a git submodule at `support_files/detection_rules`. If you cloned this repo without `--recurse-submodules`, run `git submodule update --init` first — otherwise step 3 below silently loads zero rules.
-
-Reusable detection lists are independent, versioned resources managed through `/lists`; the
-rules repository includes opt-in examples under `lists/`, but rule loading does not install them.
+**Terminal** — For a new installation, create a fresh environment (macOS,
+Linux or WSL). Keep older `opencdr-deploy` installations separate. Preserve
+existing plans and receipts when [migrating](docs/operator-cli-migration.md).
 
 ```bash
-# 3. Load the bundled detection rules
-"${DEPLOY[@]}" catalog load
+python3 -m venv "$HOME/.ocdr-cli"
+. "$HOME/.ocdr-cli/bin/activate"
+python -m pip install --upgrade ocdr
+ocdr --version
 ```
 
-> **⚠️ Automated response can take real, destructive action.** Rules load with `response_module` and `response_actions` stripped by default. Verify `DREDGE_DRY_RUN=true` before testing. Pass `--with-response-modules` and disable dry-run only once you've reviewed [Response modules](docs/incident-response.md#response-modules) and actually want them armed.
-
-```bash
-# 4. Configure a notification channel (interactive wizard — also re-runs step 3)
-"${DEPLOY[@]}" manage setup
-
-# 5. Verify end to end
-"${DEPLOY[@]}" test deployed
-```
-
-Pushes to `main` also deploy the development stage automatically with
-short-lived GitHub OIDC credentials and re-enable CloudFormation termination
-protection. The one-time account setup is documented in
-[`ci-bootstrap/`](ci-bootstrap/README.md); see
-[`docs/stack-protection.md`](docs/stack-protection.md) for deployment and drift
-controls. Production promotion is intentionally owned by the separate production
-pipeline.
-
-Your API URL and key are printed by `serverless deploy`. That's a working deployment — detecting, correlating, and notifying.
-
-**Beyond this:** multi-region coverage, multi-account incident response, CI/CD, alarm delivery, cost tracking, every notification channel in depth, writing your own detection rules, and the full automated-response module reference are all in [`docs/`](docs/README.md) — start with the **[Complete Setup Guide](docs/setup.md)** for the full, ordered checklist (this quickstart is roughly its first 4 steps of 11).
-
----
+1. **Terminal** — For one account, run `ocdr install core` and choose
+   **One AWS account**. For multiple accounts in AWS Organizations, start
+   with `ocdr install fleet` in the security account. Use `ocdr install`
+   to resume a saved setup.
+2. **Terminal** — Review the account, Region, stage and proposed AWS changes
+   before approval. Review the [detection package](https://opencdr.io/docs/detection-packages/)
+   for the event sources you collect. Keep response actions off for setup tests.
+3. **Terminal** — Run `ocdr rules status` and select the intended installation.
+   Check the installed rule and the latest evaluator report. To simulate a match
+   without a real sign-in, follow [the rule test](docs/detection-rules.md#managing-a-guided-installation).
+4. **AWS console and Core** — For a test event in an authorized test account,
+   match its source ID, account, Region and time to a detection in Core.
+   For a connected Fleet, confirm the same detection in the selected workspace.
+   [Troubleshoot missing detections](https://opencdr.io/docs/troubleshoot/no-detections/)
+   if registration or simulation succeeded but the event did not arrive.
 
 ## OpenCDR CLI & MCP Server
 
-`opencdr-deploy` is the supported operator CLI for a deployed OpenCDR stack —
-deployment, rules, reusable lists, settings, signals, logs, coverage, cost, and
-the interactive setup wizard used above.
+The `ocdr` package provides the guided installer and command line tools.
+For MCP, check the [compatible runtime and setup instructions](https://opencdr.io/docs/integrate/mcp/)
+before creating a separate environment. An existing MCP installation and a new
+private installation can support different versions.
 
-```bash
-"${DEPLOY[@]}" manage status   # API health check
-"${DEPLOY[@]}" manage setup    # interactive wizard
-```
-
-Direct execution of scripts in this repository is deprecated but retained for
-a compatibility period. See [Operator CLI migration](docs/operator-cli-migration.md).
-
-The optional [`opencdr-mcp`](https://github.com/opencdr-io/opencdr-mcp) package exposes that same management surface as MCP tools, for driving OpenCDR from an MCP-aware client (Claude Code, etc.) instead of the command line. It is released independently and does not require this repository to be cloned. Full CLI command reference and MCP setup: [`docs/api-reference.md`](docs/api-reference.md#mcp-server-default-management-plane).
+For source builds, see the [source setup checklist](docs/setup.md). For
+permissions and recovery, read the [response guide](https://opencdr.io/docs/respond/).
 
 ---
 
